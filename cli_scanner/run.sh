@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # EarningsEdgeDetection CLI Scanner Runner
-# Usage: 
+# Usage:
 #   ./run.sh                     - Run scanner with current date
 #   ./run.sh MM/DD/YYYY          - Run scanner with specified date
 #   ./run.sh -l                  - Run with list format
@@ -21,6 +21,33 @@ if (( WORKERS < 2 )); then
 elif (( WORKERS > 6 )); then
   WORKERS=6
 fi
+# Prefer system Chromium/Chrome and chromedriver on ARM WSL2 (do not override on x86)
+ARCH=$(uname -m 2>/dev/null || echo unknown)
+if grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null; then IS_WSL=1; else IS_WSL=0; fi
+
+if [[ "$ARCH" != "x86_64" && "$IS_WSL" -eq 1 ]]; then
+  # Only set if not already provided by the user
+  if [[ -z "$CHROME_BIN" ]]; then
+    if command -v chromium-browser >/dev/null 2>&1; then
+      export CHROME_BIN="$(command -v chromium-browser)"
+    elif command -v chromium >/dev/null 2>&1; then
+      export CHROME_BIN="$(command -v chromium)"
+    elif command -v google-chrome >/dev/null 2>&1; then
+      export CHROME_BIN="$(command -v google-chrome)"
+    fi
+  fi
+  if [[ -z "$CHROMEDRIVER_BIN" ]]; then
+    if command -v chromedriver >/dev/null 2>&1; then
+      export CHROMEDRIVER_BIN="$(command -v chromedriver)"
+    elif [[ -x "/usr/bin/chromedriver" ]]; then
+      export CHROMEDRIVER_BIN="/usr/bin/chromedriver"
+    fi
+  fi
+  if [[ -n "$CHROME_BIN" || -n "$CHROMEDRIVER_BIN" ]]; then
+    echo "[run.sh] ARM WSL detected. Using CHROME_BIN=${CHROME_BIN:-unset} CHROMEDRIVER_BIN=${CHROMEDRIVER_BIN:-unset}"
+  fi
+fi
+
 
 # Check for flags
 LIST_FLAG=""
@@ -80,7 +107,7 @@ elif [[ "$1" == "-l" || "$1" == "--list" || "$1" == "-i" || "$1" == "--iron-fly"
   elif [[ "$1" == "-c" || "$1" == "--all-sources" ]]; then
     COMBINED_FLAG="--all-sources"
   fi
-  
+
   # Check for additional flags
   for arg in "$@"; do
     if [[ "$arg" == "-l" || "$arg" == "--list" ]]; then
@@ -95,7 +122,7 @@ elif [[ "$1" == "-l" || "$1" == "--list" || "$1" == "-i" || "$1" == "--iron-fly"
       COMBINED_FLAG="--all-sources"
     fi
   done
-  
+
   python3 scanner.py --parallel $WORKERS $LIST_FLAG $IRONFLY_FLAG $FINNHUB_FLAG $DOLTHUB_FLAG $COMBINED_FLAG
 else
   # Date is provided as first argument

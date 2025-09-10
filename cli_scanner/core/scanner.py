@@ -19,6 +19,9 @@ from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 import yfinance as yf
 from tqdm import tqdm
+import os
+import shutil
+
 
 from .analyzer import OptionsAnalyzer
 import core.yfinance_cookie_patch
@@ -42,11 +45,11 @@ class EarningsScanner:
             except Exception as e:
                 # Just silently ignore errors during cleanup
                 pass
-                
+
     def calculate_iron_fly_strikes(self, ticker: str) -> Dict[str, any]:
         """
         Calculate recommended iron fly strikes based on options closest to 50 delta.
-        
+
         Returns a dictionary containing:
         - short_call_strike: Strike price of the short call (near 50 delta)
         - short_put_strike: Strike price of the short put (near 50 delta)
@@ -62,18 +65,18 @@ class EarningsScanner:
             ticker_obj = yf.Ticker(ticker, session=session)
             if not ticker_obj.options or len(ticker_obj.options) == 0:
                 return {"error": "No options available"}
-            
+
             # Get the nearest expiration
             expiry = ticker_obj.options[0]
-            
+
             # Get the options chain
             opt_chain = ticker_obj.option_chain(expiry)
             calls = opt_chain.calls
             puts = opt_chain.puts
-            
+
             # Current price
             current_price = ticker_obj.history(period='1d')['Close'].iloc[-1]
-            
+
             # Check if delta column exists
             if 'delta' in calls.columns and 'delta' in puts.columns:
                 # Find call closest to 50 delta (absolute value)
@@ -81,7 +84,7 @@ class EarningsScanner:
                 closest_call = calls.loc[calls['delta_diff'].idxmin()]
                 short_call_strike = closest_call['strike']
                 short_call_premium = (closest_call['bid'] + closest_call['ask']) / 2
-                
+
                 # Find put closest to 50 delta (absolute value)
                 puts['delta_diff'] = abs(abs(puts['delta']) - 0.5)
                 closest_put = puts.loc[puts['delta_diff'].idxmin()]
@@ -94,54 +97,54 @@ class EarningsScanner:
                 closest_call = calls.loc[calls['price_diff'].idxmin()]
                 short_call_strike = closest_call['strike']
                 short_call_premium = (closest_call['bid'] + closest_call['ask']) / 2
-                
+
                 # Find put closest to ATM
                 puts['price_diff'] = abs(puts['strike'] - current_price)
                 closest_put = puts.loc[puts['price_diff'].idxmin()]
                 short_put_strike = closest_put['strike']
                 short_put_premium = (closest_put['bid'] + closest_put['ask']) / 2
-            
+
             # Calculate total credit
             total_credit = short_call_premium + short_put_premium
-            
+
             # Calculate wing width - 3x the credit received
             wing_width = 3 * total_credit
-            
+
             # Calculate wing strikes
             long_put_strike = short_put_strike - wing_width
             long_call_strike = short_call_strike + wing_width
-            
+
             # Find actual option strikes that are closest to calculated wings
             available_put_strikes = sorted(puts['strike'].unique())
             available_call_strikes = sorted(calls['strike'].unique())
-            
+
             # Find closest available strikes for wings
             long_put_strike = min(available_put_strikes, key=lambda x: abs(x - long_put_strike))
             long_call_strike = min(available_call_strikes, key=lambda x: abs(x - long_call_strike))
-            
+
             # Find prices for long positions
             long_put_option = puts[puts['strike'] == long_put_strike].iloc[0]
             long_call_option = calls[calls['strike'] == long_call_strike].iloc[0]
             long_put_premium = round((long_put_option['bid'] + long_put_option['ask']) / 2, 2)
             long_call_premium = round((long_call_option['bid'] + long_call_option['ask']) / 2, 2)
-            
+
             # Calculate actual wing widths
             put_wing_width = short_put_strike - long_put_strike
             call_wing_width = long_call_strike - short_call_strike
-            
+
             # Calculate max profit and max risk
             total_debit = long_put_premium + long_call_premium
             net_credit = total_credit - total_debit
             max_profit = net_credit
             max_risk = min(put_wing_width, call_wing_width) - net_credit
-            
+
             # Calculate break-even points
             upper_breakeven = short_call_strike + net_credit
             lower_breakeven = short_put_strike - net_credit
-            
+
             # Calculate risk-reward ratio
             risk_reward_ratio = round(max_risk / max_profit, 1) if max_profit > 0 else float('inf')
-            
+
             # Round values for display
             short_call_strike = round(short_call_strike, 2)
             short_put_strike = round(short_put_strike, 2)
@@ -154,7 +157,7 @@ class EarningsScanner:
             call_wing_width = round(call_wing_width, 2)
             max_profit = round(max_profit, 2)
             max_risk = round(max_risk, 2)
-            
+
             return {
                 "short_call_strike": short_call_strike,
                 "short_put_strike": short_put_strike,
@@ -179,7 +182,7 @@ class EarningsScanner:
         except Exception as e:
             logger.warning(f"Error calculating iron fly for {ticker}: {e}")
             return {"error": str(e)}
-    
+
     def get_scan_dates(self, input_date: Optional[str] = None) -> Tuple[datetime.date, datetime.date]:
         if input_date:
             try:
@@ -201,10 +204,10 @@ class EarningsScanner:
         """
         Get earnings data from DoltHub's post-no-preference/earnings database.
         Added robust error handling and memory management to prevent segmentation faults.
-        
+
         Args:
             date: The date to fetch earnings for
-            
+
         Returns:
             List of dictionaries with ticker and timing information
         """
@@ -216,16 +219,16 @@ class EarningsScanner:
             logger.warning("mysql-connector-python not installed. Run 'pip install mysql-connector-python' to use DoltHub data.")
             logger.info("Falling back to other sources due to missing mysql-connector")
             return []
-        
+
         # Format date for SQL query (YYYY-MM-DD)
         formatted_date = date.strftime('%Y-%m-%d')
         conn = None
         cursor = None
-        
+
         try:
             # Connect to DoltHub's MySQL interface with enhanced error handling
             logger.info(f"Connecting to DoltHub earnings database for {formatted_date}")
-            
+
             # Use a try-except block with specific error codes
             try:
                 config = {
@@ -242,14 +245,14 @@ class EarningsScanner:
                     'raise_on_warnings': False # Don't raise on warnings
                     # Removed 'connection_attributes' parameter that was causing errors
                 }
-                
+
                 conn = mysql.connector.connect(**config)
-                
+
                 # Check if connection was successful (explicit check after connection)
                 if not conn.is_connected():
                     logger.error("Failed to connect to MySQL server - connection not established")
                     return []
-                    
+
             except mysql.connector.Error as err:
                 if err.errno == errorcode.CR_CONN_HOST_ERROR:
                     logger.error(f"Failed to connect to MySQL server - host error: {err}")
@@ -267,11 +270,11 @@ class EarningsScanner:
                 logger.error(f"Unexpected error connecting to MySQL: {e}")
                 logger.info("Falling back to other sources due to connection error")
                 return []
-            
+
             try:
                 # Create cursor with dictionary=True for named column access
                 cursor = conn.cursor(dictionary=True)
-                
+
                 # Set session variables for safety
                 cursor.execute("SET SESSION max_execution_time=5000")  # 5 second timeout
                 cursor.execute("SET SESSION sql_mode='STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ENGINE_SUBSTITUTION'")
@@ -284,28 +287,28 @@ class EarningsScanner:
                         pass
                 logger.info("Falling back to other sources due to cursor creation error")
                 return []
-                
+
             # Query the earnings_calendar table for the specified date
             query = "SELECT act_symbol, `when` FROM earnings_calendar WHERE date = %s"
-            
+
             # Execute the query with parameterized input and proper error handling
             try:
                 cursor.execute(query, (formatted_date,))
-                
+
                 # Fetch data with explicit error handling
                 try:
                     rows = cursor.fetchall()
                 except mysql.connector.Error as err:
                     logger.error(f"Error fetching results: {err}")
                     return []
-                    
+
             except mysql.connector.Error as err:
                 if err.errno == errorcode.CR_SERVER_GONE_ERROR or err.errno == errorcode.CR_SERVER_LOST:
                     logger.error(f"Lost connection to MySQL server during query: {err}")
-                else:                
+                else:
                     logger.error(f"Error executing query: {err}")
                 return []
-            
+
             # Map the results to our expected format with proper error handling for each row
             stocks = []
             for row in rows:
@@ -313,10 +316,10 @@ class EarningsScanner:
                     # Defensive programming - verify keys exist
                     if 'act_symbol' not in row or row['act_symbol'] is None:
                         continue
-                        
+
                     ticker = row['act_symbol']
                     when = row.get('when', None)  # Use get() to safely handle missing keys
-                    
+
                     # Normalize timing with clear mapping
                     if when == "Before market open" or when == "bmo":
                         timing = "Pre Market"
@@ -326,17 +329,17 @@ class EarningsScanner:
                         timing = "Unknown"
                     else:
                         timing = "During Market"
-                    
+
                     # Only add if we have valid ticker
                     if ticker and ticker.strip():
                         stocks.append({'ticker': ticker.strip(), 'timing': timing})
                 except Exception as e:
                     logger.debug(f"Error processing row for ticker data: {e}")
                     # Continue processing other rows
-            
+
             logger.info(f"Found {len(stocks)} earnings reports from DoltHub")
             return stocks
-            
+
         except Exception as e:
             logger.error(f"Unexpected error fetching data from DoltHub: {e}")
             logger.info("Falling back to other sources due to unexpected error")
@@ -349,7 +352,7 @@ class EarningsScanner:
                     logger.debug("MySQL cursor closed")
                 except Exception as e:
                     logger.debug(f"Error closing MySQL cursor: {e}")
-                    
+
             if conn:
                 try:
                     if conn.is_connected():
@@ -357,58 +360,58 @@ class EarningsScanner:
                         logger.debug("MySQL connection closed")
                 except Exception as e:
                     logger.debug(f"Error closing MySQL connection: {e}")
-            
+
     def _get_finnhub_earnings_data(self, date: datetime.date) -> List[Dict]:
         """
         Get earnings data from Finnhub API.
-        
+
         This requires a free Finnhub API key to be set as an environment variable FINNHUB_API_KEY.
         Register for free at https://finnhub.io/ to obtain an API key.
-        
+
         Args:
             date: The date to fetch earnings for
-            
+
         Returns:
             List of dictionaries with ticker and timing information
         """
         import os
         import requests
-        
+
         api_key = os.environ.get('FINNHUB_API_KEY')
         if not api_key:
             logger.warning("FINNHUB_API_KEY environment variable not set. Cannot use Finnhub as fallback.")
             return []
-            
+
         # Format date for Finnhub (YYYY-MM-DD)
         formatted_date = date.strftime('%Y-%m-%d')
-        
+
         url = f"https://finnhub.io/api/v1/calendar/earnings"
         params = {
             'from': formatted_date,
             'to': formatted_date,
             'token': api_key
         }
-        
+
         try:
             logger.info(f"Fetching earnings data from Finnhub for {formatted_date}")
             response = requests.get(url, params=params, timeout=10)
             response.raise_for_status()
-            
+
             data = response.json()
             if 'earningsCalendar' not in data:
                 logger.warning("Invalid response format from Finnhub API")
                 return []
-                
+
             stocks = []
             for entry in data['earningsCalendar']:
                 try:
                     ticker = entry.get('symbol')
                     if not ticker:
                         continue
-                        
+
                     # Get time information - Finnhub provides hour in 'hour' field
                     hour = entry.get('hour', '').lower()
-                    
+
                     if hour == 'bmo':  # Before Market Open
                         timing = 'Pre Market'
                     elif hour == 'amc':  # After Market Close
@@ -417,25 +420,25 @@ class EarningsScanner:
                         timing = 'During Market'
                     else:
                         timing = 'Unknown'
-                    
+
                     stocks.append({'ticker': ticker, 'timing': timing})
                 except Exception as e:
                     logger.debug(f"Error processing Finnhub entry for {ticker}: {e}")
-            
+
             logger.info(f"Found {len(stocks)} earnings reports from Finnhub")
             return stocks
-            
+
         except Exception as e:
             logger.warning(f"Error fetching data from Finnhub: {e}")
             return []
-    
+
     def _get_fallback_earnings_data(self, date: datetime.date) -> List[Dict]:
         """
         Fallback method to get earnings data when the primary source fails.
         Uses Finnhub API as a backup source.
         """
         return self._get_finnhub_earnings_data(date)
-    
+
     # Initialize class variables, only one __init__ method should exist
     def __init__(self, eastern_tz=pytz.timezone('US/Eastern')):  # Constructor with eastern timezone parameter
         # Default parameter values initialization
@@ -446,39 +449,39 @@ class EarningsScanner:
         self.iv_rv_near_miss_threshold = 1.0
         # Initialize the analyzer
         self.analyzer = OptionsAnalyzer()
-    
+
     def _get_combined_earnings_data(self, date: datetime.date) -> List[Dict]:
         """
         Get earnings data from all available sources and combine results.
-        
+
         This method fetches data from DoltHub, Finnhub, and Investing.com,
         then merges the results to get a comprehensive list of unique stocks.
-        
+
         Args:
             date: The date to fetch earnings for
-            
+
         Returns:
             List of dictionaries with ticker and timing information with duplicates removed
         """
         logger.info(f"Fetching earnings data from all sources for {date}")
-        
+
         # Get data from all sources
         dolthub_stocks = self._get_dolthub_earnings_data(date)
         finnhub_stocks = self._get_finnhub_earnings_data(date)
         investing_stocks = self._get_investing_earnings_data(date)
-        
-        logger.info(f"Found {len(dolthub_stocks)} from DoltHub, {len(finnhub_stocks)} from Finnhub, "  
+
+        logger.info(f"Found {len(dolthub_stocks)} from DoltHub, {len(finnhub_stocks)} from Finnhub, "
                    f"and {len(investing_stocks)} from Investing.com")
-        
+
         # Create a dictionary to merge the results, using the ticker as the key
         all_stocks = {}
-        
+
         # Process stocks from each source in order of preference
         # DoltHub first (seems most accurate based on user feedback)
         for stock in dolthub_stocks:
             ticker = stock['ticker']
             all_stocks[ticker] = stock
-        
+
         # Then Finnhub stocks
         for stock in finnhub_stocks:
             ticker = stock['ticker']
@@ -487,7 +490,7 @@ class EarningsScanner:
             # Keep DoltHub timing if it exists, but if DoltHub was Unknown and Finnhub has a value, use Finnhub's
             elif all_stocks[ticker].get('timing') == 'Unknown' and stock.get('timing') != 'Unknown':
                 all_stocks[ticker]['timing'] = stock.get('timing')
-        
+
         # Finally Investing.com stocks
         for stock in investing_stocks:
             ticker = stock['ticker']
@@ -496,50 +499,50 @@ class EarningsScanner:
             # Only override timing if current is Unknown and new one isn't
             elif all_stocks[ticker].get('timing') == 'Unknown' and stock.get('timing') != 'Unknown':
                 all_stocks[ticker]['timing'] = stock.get('timing')
-                
+
         # Convert back to a list
         merged_stocks = list(all_stocks.values())
-        
+
         logger.info(f"Combined {len(dolthub_stocks)} + {len(finnhub_stocks)} + {len(investing_stocks)} = {len(merged_stocks)} unique stocks")
-        
+
         return merged_stocks
-    
+
     def fetch_earnings_data(self, date: datetime.date) -> List[Dict]:
         # Check if we should use all sources combined
         if getattr(self, 'all_sources', False):
             logger.info("Using ALL data sources combined (DoltHub + Finnhub + Investing.com)")
             return self._get_combined_earnings_data(date)
-            
+
         # Otherwise, follow the original source selection logic
         if getattr(self, 'use_dolthub', False):
             logger.info("Using DoltHub AND Finnhub as earnings data sources")
-            
+
             # Get data from both sources
             dolthub_stocks = []
             finnhub_stocks = []
-            
+
             # Try to get DoltHub data
             try:
                 dolthub_stocks = self._get_dolthub_earnings_data(date)
                 logger.info(f"Found {len(dolthub_stocks)} stocks from DoltHub")
             except Exception as e:
                 logger.error(f"Error using DoltHub: {e}")
-            
+
             # Try to get Finnhub data (regardless of whether DoltHub worked)
             try:
                 finnhub_stocks = self._get_finnhub_earnings_data(date)
                 logger.info(f"Found {len(finnhub_stocks)} stocks from Finnhub")
             except Exception as e:
                 logger.error(f"Error using Finnhub: {e}")
-            
+
             # Combine results (simple merge with deduplication)
             all_stocks = {}
-            
+
             # Add DoltHub stocks first
             for stock in dolthub_stocks:
                 ticker = stock['ticker']
                 all_stocks[ticker] = stock
-            
+
             # Add Finnhub stocks (avoiding duplicates)
             for stock in finnhub_stocks:
                 ticker = stock['ticker']
@@ -548,14 +551,14 @@ class EarningsScanner:
                 # If both have timing info, prefer non-Unknown timing
                 elif all_stocks[ticker].get('timing') == 'Unknown' and stock.get('timing') != 'Unknown':
                     all_stocks[ticker]['timing'] = stock.get('timing')
-            
+
             merged_stocks = list(all_stocks.values())
             logger.info(f"Combined {len(dolthub_stocks)} (DoltHub) + {len(finnhub_stocks)} (Finnhub) = {len(merged_stocks)} unique stocks")
-            
+
             # If we found any stocks, return them
             if merged_stocks:
                 return merged_stocks
-            
+
             # If both DoltHub and Finnhub failed, fall back to Investing.com
             logger.info("Both DoltHub and Finnhub returned no data or failed, trying Investing.com as fallback")
             return self._get_investing_earnings_data(date)
@@ -567,10 +570,10 @@ class EarningsScanner:
                 logger.info("Finnhub returned no data, trying Investing.com as fallback")
                 return self._get_investing_earnings_data(date)
             return stocks
-        
+
         # Otherwise, use the original behavior (Investing.com primary, Finnhub fallback)
         return self._get_investing_earnings_data(date)
-    
+
     def _get_investing_earnings_data(self, date: datetime.date) -> List[Dict]:
         """Get earnings data from Investing.com"""
         url = "https://www.investing.com/earnings-calendar/Service/getCalendarFilteredData"
@@ -580,7 +583,7 @@ class EarningsScanner:
             'Content-Type': 'application/x-www-form-urlencoded',
             'Referer': 'https://www.investing.com/earnings-calendar/'
         }
-        
+
         payload = {
             'country[]': '5',
             'dateFrom': date.strftime('%Y-%m-%d'),
@@ -588,7 +591,7 @@ class EarningsScanner:
             'currentTab': 'custom',
             'limit_from': 0
         }
-        
+
         try:
             # Add a user-agent rotation to avoid blocking
             user_agents = [
@@ -599,34 +602,34 @@ class EarningsScanner:
             ]
             import random
             headers['User-Agent'] = random.choice(user_agents)
-            
+
             response = requests.post(url, headers=headers, data=payload, timeout=10)
             response.raise_for_status()  # Raise an exception for HTTP errors
-            
+
             # Try to parse JSON response
             data = response.json()
-            
+
             # Check if data has the expected structure
             if 'data' not in data:
                 logger.warning("Invalid response format from Investing.com API")
                 return self._get_fallback_earnings_data(date)
-                
+
             soup = BeautifulSoup(data['data'], 'html.parser')
         except (requests.RequestException, ValueError) as e:
             logger.error(f"Error fetching earnings data: {e}")
             return self._get_fallback_earnings_data(date)
-        
+
         rows = soup.find_all('tr')
-        
+
         stocks = []
         for row in rows:
             if not row.find('span', class_='earnCalCompanyName'):
                 continue
-            
+
             try:
                 ticker = row.find('a', class_='bold').text.strip()
                 timing_span = row.find('span', class_='genToolTip')
-                
+
                 if timing_span and 'data-tooltip' in timing_span.attrs:
                     tooltip = timing_span['data-tooltip']
                     if tooltip == 'Before market open':
@@ -637,32 +640,31 @@ class EarningsScanner:
                         timing = 'During Market'
                 else:
                     timing = 'Unknown'
-                
+
                 stocks.append({'ticker': ticker, 'timing': timing})
-                
+
             except Exception as e:
                 logger.warning(f"Error parsing row: {e}")
                 continue
-        
+
         return stocks
 
     _driver = None  # Reusable browser instance
     _driver_lock = None  # Thread lock for browser access
     _max_retries = 3  # Number of retry attempts for browser operations
-    
+
     def _initialize_browser(self):
         """Initialize or reinitialize the browser with optimized settings"""
         from selenium.webdriver.chrome.service import Service
-        from webdriver_manager.chrome import ChromeDriverManager
-        
+
         # Close any existing instance first
         if self._driver is not None:
             try:
                 self._driver.quit()
-            except:
+            except Exception:
                 pass
             self._driver = None
-        
+
         options = webdriver.ChromeOptions()
         options.add_argument("--window-size=1920,1080")
         options.add_argument('--headless')
@@ -674,7 +676,7 @@ class EarningsScanner:
         options.add_argument('--blink-settings=imagesEnabled=false')
         options.add_argument('--js-flags=--expose-gc')
         options.add_argument('--disable-dev-shm-usage')
-        
+
         # Additional memory optimization
         options.add_argument('--disable-browser-side-navigation')
         options.add_argument('--disable-3d-apis')
@@ -690,22 +692,44 @@ class EarningsScanner:
         options.add_argument('--disable-plugins')
         options.add_argument('--disable-software-rasterizer')
         options.add_argument('--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36')
-        
-        service = Service(ChromeDriverManager().install())
-        self._driver = webdriver.Chrome(service=service, options=options)
-        self._driver.set_page_load_timeout(10)  # Even shorter timeout
-        
+
+        # Prefer system-installed Chromium/Chrome and chromedriver (works on ARM/WSL)
+        chrome_bin = os.environ.get('CHROME_BIN') or shutil.which('chromium-browser') or shutil.which('chromium') or shutil.which('google-chrome') or shutil.which('chrome')
+        if chrome_bin:
+            options.binary_location = chrome_bin
+
+        driver_bin = os.environ.get('CHROMEDRIVER_BIN') or shutil.which('chromedriver') or '/usr/bin/chromedriver'
+
+        if driver_bin and os.path.exists(driver_bin):
+            try:
+                service = Service(executable_path=driver_bin)
+                self._driver = webdriver.Chrome(service=service, options=options)
+                self._driver.set_page_load_timeout(10)
+                return
+            except Exception as e:
+                logger.warning(f"System chromedriver at {driver_bin} failed: {e}. Falling back to webdriver_manager.")
+
+        # Fallback: webdriver_manager (may download an x86_64 driver on ARM; use only if system driver unavailable)
+        try:
+            from webdriver_manager.chrome import ChromeDriverManager
+            service = Service(ChromeDriverManager().install())
+            self._driver = webdriver.Chrome(service=service, options=options)
+            self._driver.set_page_load_timeout(10)
+            return
+        except Exception as e:
+            logger.error(f"Failed to initialize Chrome via webdriver_manager: {e}")
+            raise
     def check_mc_overestimate(self, ticker: str) -> Dict[str, any]:
         """Get Market Chameleon overestimate data with retry mechanism"""
         import threading
-        
+
         # Initialize thread lock if needed
         if self._driver_lock is None:
             self._driver_lock = threading.Lock()
-        
+
         # Default return values
         default_result = {'win_rate': 0.0, 'quarters': 0}
-        
+
         # Acquire lock for thread safety
         with self._driver_lock:
             # Try to initialize browser if not already running
@@ -715,7 +739,7 @@ class EarningsScanner:
                 except Exception as e:
                     logger.error(f"Failed to initialize browser: {e}")
                     return default_result
-            
+
             # Retry loop
             retries = 0
             while retries < self._max_retries:
@@ -728,19 +752,19 @@ class EarningsScanner:
                         # Browser crashed or not responsive, reinitialize
                         logger.info(f"Browser needs reinitializing for {ticker}")
                         self._initialize_browser()
-                    
+
                     url = f"https://marketchameleon.com/Overview/{ticker}/Earnings/Earnings-Charts/"
                     self._driver.get(url)
-                    
+
                     wait = WebDriverWait(self._driver, 8)  # Even shorter timeout
                     section = wait.until(
                         EC.presence_of_element_located((By.CLASS_NAME, "symbol-section-header-descr"))
                     )
-            
+
                     # Default results
                     win_rate = 0.0
                     quarters = 0
-                    
+
                     # Extract both the percentage and quarters data
                     spans = section.find_elements(By.TAG_NAME, "span")
                     for span in spans:
@@ -749,7 +773,7 @@ class EarningsScanner:
                             try:
                                 strong = span.find_element(By.TAG_NAME, "strong")
                                 win_rate = float(strong.text.strip('%'))
-                                
+
                                 # Extract the quarters by parsing the text after the percentage
                                 text = span.text
                                 quarters_pattern = r"in the last (\d+) quarters"
@@ -759,26 +783,26 @@ class EarningsScanner:
                             except Exception as inner_e:
                                 logger.debug(f"Error extracting data for {ticker}: {inner_e}")
                             break
-                    
+
                     # Success - return the data and break the retry loop
                     return {
                         'win_rate': win_rate,
                         'quarters': quarters
                     }
-                    
+
                 except Exception as e:
                     logger.warning(f"Error getting MC data for {ticker} (attempt {retries+1}/{self._max_retries}): {e}")
                     retries += 1
-                    
+
                     # Try to reinitialize browser after each failure
                     try:
                         self._initialize_browser()
                     except:
                         pass
-                    
+
                     # Small delay before retry
                     time.sleep(1)
-            
+
             # If we get here, we've exhausted retries
             logger.error(f"Failed to get MC data for {ticker} after {self._max_retries} attempts")
             return default_result
@@ -789,13 +813,13 @@ class EarningsScanner:
         failed_checks = []
         near_miss_checks = []
         metrics = {}
-        
+
         try:
             yf_ticker = yf.Ticker(ticker, session=session)
-            
+
             # Price check (first and fastest)
             current_price = yf_ticker.history(period='1d')['Close'].iloc[-1]
-                
+
             metrics['price'] = current_price
             if current_price < 10.0:
                 return {
@@ -836,15 +860,15 @@ class EarningsScanner:
                     'reason': f"Insufficient open interest: {total_oi}",
                     'metrics': {'price': current_price, 'open_interest': total_oi}
                 }
-            
+
             metrics.update({
                 'open_interest': total_oi,
                 'days_to_expiry': days_to_expiry
             })
-            
+
             # Mandatory check: core analysis
             analysis = self.analyzer.compute_recommendation(ticker)
-                
+
             if "error" in analysis:
                 return {
                     'pass': False,
@@ -852,7 +876,7 @@ class EarningsScanner:
                     'reason': f"Analysis error - {analysis['error']}",
                     'metrics': {}
                 }
-            
+
             # Term structure check (immediate exit - this is a hard filter)
             term_slope = analysis.get('term_slope', 0)
             metrics['term_structure'] = term_slope
@@ -863,12 +887,12 @@ class EarningsScanner:
                     'reason': f"Term structure {term_slope:.4f} > -0.004",
                     'metrics': metrics
                 }
-                
+
             # Check ATM option deltas to ensure they are not too far from 0.5
             # Only perform this check if delta values are available
             call_delta = analysis.get('atm_call_delta')
             put_delta = analysis.get('atm_put_delta')
-            
+
             # Skip this check if either delta is None (not available from Yahoo Finance API)
             if call_delta is not None and put_delta is not None:
                 try:
@@ -876,10 +900,10 @@ class EarningsScanner:
                     # Put delta should be >= -0.57 (absolute value <= 0.57)
                     call_delta_float = float(call_delta)
                     put_delta_float = float(put_delta)
-                    
+
                     metrics['atm_call_delta'] = call_delta_float
                     metrics['atm_put_delta'] = put_delta_float
-                    
+
                     if call_delta_float > 0.57 or abs(put_delta_float) > 0.57:
                         return {
                             'pass': False,
@@ -890,13 +914,13 @@ class EarningsScanner:
                 except (TypeError, ValueError) as e:
                     # Log more details about the error
                     logger.debug(f"Skipping delta check for {ticker}: invalid delta values - {e}. Values: call_delta={call_delta}, put_delta={put_delta}")
-            
+
             # Check for minimum expected move of $0.90
             expected_move_pct = analysis.get('expected_move', 'N/A')
-            
+
             # Log the raw expected move value for debugging
             logger.debug(f"Raw expected move for {ticker}: {expected_move_pct}")
-            
+
             if expected_move_pct != 'N/A':
                 # Parse the percentage from the string (e.g., "5.20%")
                 try:
@@ -905,13 +929,13 @@ class EarningsScanner:
                         move_pct = float(expected_move_pct.strip('%')) / 100
                     else:
                         move_pct = float(expected_move_pct) / 100
-                        
+
                     expected_move_dollars = current_price * move_pct
                     metrics['expected_move_dollars'] = expected_move_dollars
                     metrics['expected_move_pct'] = move_pct * 100
-                    
+
                     logger.debug(f"Calculated expected move for {ticker}: ${expected_move_dollars:.2f} ({move_pct*100:.2f}%)")
-                    
+
                     # Reject if expected move is less than $0.90
                     if expected_move_dollars < 0.9:
                         return {
@@ -922,27 +946,27 @@ class EarningsScanner:
                         }
                 except (ValueError, AttributeError, TypeError) as e:
                     logger.warning(f"Could not parse expected move for {ticker}: {expected_move_pct} - Error: {e}")
-                    
+
                     # As a fallback, try to calculate expected move from ATM option premiums
                     try:
                         if 'options_dates' in locals() and len(options_dates) > 0:
                             chain = yf_ticker.option_chain(options_dates[0])
                             calls, puts = chain.calls, chain.puts
-                            
+
                             call_idx = (calls['strike'] - current_price).abs().idxmin()
                             put_idx = (puts['strike'] - current_price).abs().idxmin()
-                            
+
                             call_mid = (calls.loc[call_idx, 'bid'] + calls.loc[call_idx, 'ask']) / 2
                             put_mid = (puts.loc[put_idx, 'bid'] + puts.loc[put_idx, 'ask']) / 2
                             straddle = call_mid + put_mid
-                            
+
                             # Using the straddle price as a direct estimate of expected move in dollars
                             expected_move_dollars = straddle
                             metrics['expected_move_dollars'] = expected_move_dollars
                             metrics['expected_move_pct'] = (expected_move_dollars / current_price) * 100
-                            
+
                             logger.info(f"Using fallback method for expected move on {ticker}: ${expected_move_dollars:.2f} ({metrics['expected_move_pct']:.2f}%)")
-                            
+
                             if expected_move_dollars < 0.9:
                                 return {
                                     'pass': False,
@@ -952,7 +976,7 @@ class EarningsScanner:
                                 }
                     except Exception as e2:
                         logger.warning(f"Fallback expected move calculation also failed for {ticker}: {e2}")
-            
+
             # Non-mandatory checks with near-miss ranges
             # Price check
             current_price = yf_ticker.history(period='1d')['Close'].iloc[-1]
@@ -961,26 +985,26 @@ class EarningsScanner:
                 failed_checks.append(f"Price ${current_price:.2f} < $5.00")
             elif current_price < 7.0:
                 near_miss_checks.append(f"Price ${current_price:.2f} < $7.00")
-                
+
             # Volume check
             avg_volume = yf_ticker.history(period='1mo')['Volume'].mean()
-                
+
             metrics['volume'] = avg_volume
             if avg_volume < 1_000_000:
                 failed_checks.append(f"Volume {avg_volume:,.0f} < 1M")
             elif avg_volume < 1_500_000:
-                near_miss_checks.append(f"Volume {avg_volume:,.0f} < 1.5M") 
+                near_miss_checks.append(f"Volume {avg_volume:,.0f} < 1.5M")
 
             # Market Chameleon check - only if we haven't failed already
             if not failed_checks:  # Skip if already failing other checks
                 mc_data = self.check_mc_overestimate(ticker)
                 win_rate = mc_data['win_rate']
                 quarters = mc_data['quarters']
-                
+
                 # Store both percentage and quarters in metrics
                 metrics['win_rate'] = win_rate
                 metrics['win_quarters'] = quarters
-                
+
                 # Apply the new threshold of 50%
                 if win_rate < 50.0:
                     if win_rate >= 40.0:  # Between 40-50% is now a near miss
@@ -991,7 +1015,7 @@ class EarningsScanner:
                 # Add placeholders if we skip
                 metrics['win_rate'] = 0.0
                 metrics['win_quarters'] = 0
-            
+
             # IV/RV check
             iv_rv_ratio = analysis.get('iv30_rv30', 0)
             metrics['iv_rv_ratio'] = iv_rv_ratio
@@ -1003,15 +1027,15 @@ class EarningsScanner:
                 near_miss_checks.append(f"IV/RV ratio {iv_rv_ratio:.2f} < {self.iv_rv_pass_threshold}")
 
             # Determine final categorization
-            
+
             # Is this a passing stock (original criteria)?
             is_passing = len(failed_checks) == 0 and len(near_miss_checks) == 0
-            
+
             # Is this a near miss with good term structure?
-            is_near_miss_good_term = (len(failed_checks) == 0 and 
-                                      len(near_miss_checks) > 0 and 
+            is_near_miss_good_term = (len(failed_checks) == 0 and
+                                      len(near_miss_checks) > 0 and
                                       term_slope <= -0.006)
-            
+
             # Assign tiers:
             # - Tier 1: Original "recommended" stocks (passing all criteria)
             # - Tier 2: Near misses with term structure <= -0.006
@@ -1037,9 +1061,9 @@ class EarningsScanner:
                 'tier': tier,
                 'near_miss': is_near_miss,
                 'reason': " | ".join(failed_checks) if failed_checks else (
-                    " | ".join(near_miss_checks) if near_miss_checks else 
-                    "Tier 1 Trade" if is_passing else 
-                    "Tier 2 Trade" if is_tier2 else 
+                    " | ".join(near_miss_checks) if near_miss_checks else
+                    "Tier 1 Trade" if is_passing else
+                    "Tier 2 Trade" if is_tier2 else
                     "Near Miss"
                 ),
                 'metrics': metrics
@@ -1065,7 +1089,7 @@ class EarningsScanner:
             if 'error' not in spy_analysis:
                 spy_iv_rv = spy_analysis.get('iv30_rv30', 0)
                 logger.info(f"Current SPY IV/RV ratio: {spy_iv_rv:.2f}")
-                
+
                 # Three-tiered threshold system based on market conditions
                 if spy_iv_rv <= 0.75:  # Severe low volatility (new tier)
                     self.iv_rv_pass_threshold = 0.90  # Relaxed by 0.35
@@ -1081,7 +1105,7 @@ class EarningsScanner:
                     logger.info(f"Market IV/RV is low ({spy_iv_rv:.2f}). Relaxing IV/RV thresholds by 0.15")
                 else:  # Normal market conditions
                     logger.info(f"Normal market IV/RV ({spy_iv_rv:.2f}). Using standard thresholds")
-                
+
                 logger.info(f"Current IV/RV thresholds - Pass: {self.iv_rv_pass_threshold}, Near Miss: {self.iv_rv_near_miss_threshold}")
             else:
                 logger.warning(f"Could not calculate SPY IV/RV: {spy_analysis.get('error')}")
@@ -1089,40 +1113,40 @@ class EarningsScanner:
         except Exception as e:
             logger.warning(f"Error calculating SPY IV/RV: {e}")
             logger.info(f"Using standard IV/RV thresholds - Pass: {self.iv_rv_pass_threshold}, Near Miss: {self.iv_rv_near_miss_threshold}")
-            
+
     def analyze_ticker(self, ticker: str) -> Dict:
         """
         Analyze a specific ticker symbol and return detailed results regardless of pass/fail status.
-        
+
         Args:
             ticker: The ticker symbol to analyze (e.g., 'AAPL', 'MSFT')
-            
+
         Returns:
             Dictionary containing all metrics and validation results
         """
         try:
             # Create a stock dict as expected by validate_stock
             stock = {'ticker': ticker, 'timing': 'Manual Check'}
-            
+
             # Adjust thresholds based on market conditions
             self.adjust_thresholds_based_on_spy()
-            
+
             # Run all validation checks on this stock
             result = self.validate_stock(stock)
-            
+
             # Get all available metrics
             metrics = result.get('metrics', {}) if 'metrics' in result else {}
-            
+
             # Add pass/fail status to the metrics
             metrics['pass'] = result.get('pass', False)
-            metrics['near_miss'] = result.get('near_miss', False) 
+            metrics['near_miss'] = result.get('near_miss', False)
             metrics['tier'] = result.get('tier', 0) if 'tier' in result else 0
             metrics['reason'] = result.get('reason', "Unknown status")
-            
+
             # Add current thresholds used for context
             metrics['iv_rv_pass_threshold'] = self.iv_rv_pass_threshold
             metrics['iv_rv_near_miss_threshold'] = self.iv_rv_near_miss_threshold
-            
+
             # Add SPY IV/RV info
             try:
                 spy_analysis = self.analyzer.compute_recommendation('SPY')
@@ -1130,9 +1154,9 @@ class EarningsScanner:
                     metrics['spy_iv_rv'] = spy_analysis.get('iv30_rv30', 0)
             except:
                 metrics['spy_iv_rv'] = 'N/A'
-            
+
             return metrics
-            
+
         except Exception as e:
             logger.error(f"Error analyzing ticker {ticker}: {e}")
             return {
@@ -1141,49 +1165,49 @@ class EarningsScanner:
                 'near_miss': False,
                 'reason': f"Analysis error: {str(e)}"
             }
-            
-    def scan_earnings(self, input_date: Optional[str] = None, workers: int = 0, use_finnhub: bool = False, 
+
+    def scan_earnings(self, input_date: Optional[str] = None, workers: int = 0, use_finnhub: bool = False,
                     use_dolthub: bool = False, all_sources: bool = False) -> Tuple[List[str], List[Tuple[str, str]], Dict[str, Dict]]:
         """Main entry point for scanning earnings with enhanced error handling to prevent crashes"""
-        
+
         # Store these parameters as instance variables for use throughout the class
         self.current_input_date = input_date
         self.use_finnhub = use_finnhub
         self.use_dolthub = use_dolthub
         self.all_sources = all_sources
-        
+
         # Start with empty results in case of early errors
         recommended = []
         near_misses = []
         stock_metrics = {}
-        
+
         try:
             # Adjust IV/RV thresholds based on market conditions
             self.adjust_thresholds_based_on_spy()
-            
+
             # Get scan dates with error handling
             try:
                 post_date, pre_date = self.get_scan_dates(input_date)
             except Exception as e:
                 logger.error(f"Error getting scan dates: {e}")
                 return recommended, near_misses, stock_metrics
-            
+
             # Fetch earnings data in parallel with timeout and error handling
             post_stocks = []
             pre_stocks = []
-            
+
             try:
                 with ThreadPoolExecutor(max_workers=2) as executor:
                     post_future = executor.submit(self.fetch_earnings_data, post_date)
                     pre_future = executor.submit(self.fetch_earnings_data, pre_date)
-                    
+
                     # Get results with timeout to prevent hanging
                     try:
                         post_stocks = post_future.result(timeout=30)  # 30 second timeout
                     except Exception as e:
                         logger.error(f"Error fetching post-market earnings: {e}")
                         post_stocks = []
-                        
+
                     try:
                         pre_stocks = pre_future.result(timeout=30)  # 30 second timeout
                     except Exception as e:
@@ -1197,29 +1221,29 @@ class EarningsScanner:
         except Exception as e:
             logger.error(f"Error adjusting thresholds or fetching earnings data: {e}")
             return recommended, near_misses, stock_metrics
-            
+
         # Initialize candidates list properly - outside of the try block
         candidates = []
         # Filter candidates (using list comprehensions for speed)
         candidates = [s for s in post_stocks if s['timing'] == 'Post Market'] + \
                      [s for s in pre_stocks if s['timing'] == 'Pre Market']
-        
+
         logger.info(f"Found {len(candidates)} initial candidates")
-        
+
         recommended = []
         near_misses = []
         stock_metrics = {}
-        
+
         # Process in parallel if workers specified
         if workers > 0:
             # Limit max workers for stability (especially with browser operations)
             effective_workers = min(workers, 8)  # Cap at 8 workers max for stability
             logger.info(f"Using parallel processing with {effective_workers} workers")
-            
+
             with ThreadPoolExecutor(max_workers=effective_workers) as executor:
                 # Submit all stocks for processing
                 futures = [executor.submit(self.validate_stock, stock) for stock in candidates]
-                
+
                 # Process results as they complete
                 with tqdm(total=len(candidates), desc="Analyzing stocks") as pbar:
                     for i, future in enumerate(futures):
@@ -1227,7 +1251,7 @@ class EarningsScanner:
                         ticker = stock['ticker']
                         try:
                             result = future.result(timeout=60)  # Add timeout to prevent hanging threads
-                            
+
                             if result['pass']:
                                 recommended.append(ticker)
                                 stock_metrics[ticker] = result['metrics']
@@ -1240,15 +1264,15 @@ class EarningsScanner:
                             pbar.update(1)
         else:
             # Original batched sequential processing
-            batches = [candidates[i:i+self.batch_size] 
+            batches = [candidates[i:i+self.batch_size]
                       for i in range(0, len(candidates), self.batch_size)]
-            
+
             with tqdm(total=len(candidates), desc="Analyzing stocks") as pbar:
                 for batch in batches:
                     for stock in batch:
                         result = self.validate_stock(stock)
                         ticker = stock['ticker']
-                        
+
                         if result['pass']:
                             recommended.append(ticker)
                             stock_metrics[ticker] = result['metrics']
@@ -1256,8 +1280,8 @@ class EarningsScanner:
                             near_misses.append((ticker, result['reason']))
                             stock_metrics[ticker] = result['metrics']
                         pbar.update(1)
-                    
+
                     if batch != batches[-1]:
                         time.sleep(5)  # Reduced sleep time
-        
+
         return recommended, near_misses, stock_metrics
